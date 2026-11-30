@@ -225,13 +225,13 @@ describe('ProcessManager + the real factory — a toggle respawns exactly once',
   // sources. If the respawned proc got the resolver's string while the reload
   // compared against the context's, a one-character disagreement would respawn
   // the session on every message, forever.
-  function realFactoryManager({ resolverHint }) {
+  function realFactoryManager(factoryOptions) {
     const events = [];
     const spawned = [];
     const killed = [];
     const factory = createProcessFactory({
       ...factoryDeps,
-      displayHint: () => resolverHint,
+      ...factoryOptions,
     });
     const pm = new ProcessManager({
       processFactory: (sessionKey, ctx) => {
@@ -257,7 +257,7 @@ describe('ProcessManager + the real factory — a toggle respawns exactly once',
   }
 
   test('the respawn carries the context hint the reload compared against', async () => {
-    const fleet = realFactoryManager({ resolverHint: 'RESOLVER DISAGREES' });
+    const fleet = realFactoryManager({ displayHint: () => 'RESOLVER DISAGREES' });
     const ctx = { chatId: '42', model: 'opus', effort: 'high', displayHint: 'HINT A' };
     await fleet.pm.getOrSpawn('sk', ctx);
 
@@ -275,11 +275,69 @@ describe('ProcessManager + the real factory — a toggle respawns exactly once',
   });
 
   test('an unchanged chat never respawns, whatever the resolver would return', async () => {
-    const fleet = realFactoryManager({ resolverHint: 'RESOLVER DISAGREES' });
+    const fleet = realFactoryManager({ displayHint: () => 'RESOLVER DISAGREES' });
     const ctx = { chatId: '42', model: 'opus', effort: 'high', displayHint: 'HINT A' };
     for (let i = 0; i < 5; i++) await fleet.pm.getOrSpawn('sk', ctx);
     assert.equal(fleet.spawned.length, 1);
     assert.deepEqual(fleet.killed, []);
+  });
+
+  test('context tuning overrides factory resolvers, defers reload mid-turn and settles after a clear', async () => {
+    const windowResolver = test.mock.fn(() => 250_000);
+    const ttlResolver = test.mock.fn(() => '1h');
+    const { pm, events, killed } = realFactoryManager({
+      autoCompactWindow: windowResolver, promptCacheTtl: ttlResolver,
+    });
+    const ctx = { chatId: '42', threadId: '7', autoCompactWindow: undefined, promptCacheTtl: undefined };
+    const first = await pm.getOrSpawn('sk', ctx);
+    for (const resolver of [windowResolver, ttlResolver]) {
+      assert.deepEqual(resolver.mock.calls[0].arguments, ['42', '7', factoryDeps.config]);
+    }
+    assert.equal(first.autoCompactWindow, 250_000);
+    assert.equal(first.promptCacheTtl, '1h');
+    assert.equal(await pm.getOrSpawn('sk', ctx), first);
+
+    const cleared = { ...ctx, autoCompactWindow: null, promptCacheTtl: null };
+    first.inFlight = true;
+    assert.deepEqual(first.reloadReasonsFor(cleared), []);
+    assert.equal(await pm.getOrSpawn('sk', cleared), first);
+    first.inFlight = false;
+    const second = await pm.getOrSpawn('sk', cleared);
+    assert.notEqual(second, first);
+    assert.deepEqual(first.reloadReasonsFor(cleared), [], 'closed processes have no reload reasons');
+    assert.equal(second.autoCompactWindow, null);
+    assert.equal(second.promptCacheTtl, null);
+    assert.equal(await pm.getOrSpawn('sk', cleared), second);
+    assert.equal(await pm.getOrSpawn('sk', ctx), second, 'undefined requests no change');
+    assert.deepEqual(killed, ['config-reload']);
+    assert.equal(windowResolver.mock.callCount(), 1);
+    assert.equal(ttlResolver.mock.callCount(), 1);
+    assert.deepEqual(events.find(e => e.kind === 'cli-config-reload').detail, {
+      sessionKey: 'sk', from_model: first.model, from_effort: first.effort,
+      reason: 'auto-compact-window,prompt-cache-ttl',
+      from_auto_compact_window: 250_000, to_auto_compact_window: null,
+      from_prompt_cache_ttl: '1h', to_prompt_cache_ttl: null,
+    });
+  });
+
+  test('each tuning option can change independently of the static factory defaults', async () => {
+    const { pm, events } = realFactoryManager({ autoCompactWindow: 180_000, promptCacheTtl: '1h' });
+    await pm.getOrSpawn('sk', {});
+    const next = await pm.getOrSpawn('sk', { autoCompactWindow: 350_000 });
+    assert.equal(next.autoCompactWindow, 350_000);
+    assert.equal(next.promptCacheTtl, '1h');
+    await pm.getOrSpawn('sk', { autoCompactWindow: 350_000, promptCacheTtl: '5m' });
+    const [window, ttl] = events.filter(e => e.kind === 'cli-config-reload').map(e => e.detail);
+    assert.equal(window.reason, 'auto-compact-window');
+    assert.equal(window.from_auto_compact_window, 180_000);
+    assert.equal(window.to_auto_compact_window, 350_000);
+    assert.ok(!Object.hasOwn(window, 'from_prompt_cache_ttl'));
+    assert.ok(!Object.hasOwn(window, 'to_prompt_cache_ttl'));
+    assert.equal(ttl.reason, 'prompt-cache-ttl');
+    assert.equal(ttl.from_prompt_cache_ttl, '1h');
+    assert.equal(ttl.to_prompt_cache_ttl, '5m');
+    assert.ok(!Object.hasOwn(ttl, 'from_auto_compact_window'));
+    assert.ok(!Object.hasOwn(ttl, 'to_auto_compact_window'));
   });
 });
 

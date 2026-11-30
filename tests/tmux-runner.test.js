@@ -151,6 +151,19 @@ describe('runner.spawn', () => {
     assert.ok(spawnCall.args.includes('HOME=/root'));
   });
 
+  test('rejects malformed environment entries before invoking tmux', async () => {
+    const mockRun = makeMockRun();
+    const runner = createTmuxRunner({ runFn: mockRun });
+    for (const envExtras of [
+      { '': 'x' }, { 'A=B': 'x' }, { '1A': 'x' }, { 'A-B': 'x' },
+      { 'A\n': 'x' }, { 'A\0B': 'x' }, { VAR: undefined }, { VAR: null },
+      { VAR: 7 }, { VAR: 'a\0b' },
+    ]) {
+      await assert.rejects(runner.spawn({ name: 'sess', command: 'claude', envExtras }), TypeError);
+    }
+    assert.equal(mockRun.calls.length, 0);
+  });
+
   test('widens pane via resize-window after spawn (was buggy set-option pane-width)', async () => {
     const mockRun = makeMockRun();
     const runner = createTmuxRunner({ runFn: mockRun });

@@ -297,6 +297,22 @@ test('displayHint default (omitted) is empty string', () => {
   assert.equal(proc.displayHint, '');
 });
 
+test('SDK sessions bypass CLI tuning resolvers and receive neither option', () => {
+  const factory = createProcessFactory({
+    pmDefault: 'sdk',
+    autoCompactWindow: () => assert.fail('SDK resolved a CLI window'),
+    promptCacheTtl: () => assert.fail('SDK resolved a CLI TTL'),
+    SdkProcess: class {
+      constructor(options) { this.options = options; }
+    },
+  });
+  for (const context of [{}, { autoCompactWindow: 300_000, promptCacheTtl: '5m' }]) {
+    const { options } = factory('sdk-session', context);
+    assert.ok(!Object.hasOwn(options, 'autoCompactWindow'));
+    assert.ok(!Object.hasOwn(options, 'promptCacheTtl'));
+  }
+});
+
 test('runtime:codex constructs CodexProcess only from trusted factory profile inputs', async () => {
   const resolverCalls = [];
   const spawnProfile = await codexSpawnProfile();
@@ -329,6 +345,8 @@ test('runtime:codex constructs CodexProcess only from trusted factory profile in
   let clientFactoryOptions = null;
   const factory = await makeCodexFactory({
     codexSpawnProfile: spawnProfile,
+    autoCompactWindow: () => assert.fail('Codex resolved a Claude window'),
+    promptCacheTtl: () => assert.fail('Codex resolved a Claude TTL'),
     codexExpectedStaticProfile: (sessionKey, ctx) => {
       resolverCalls.push([sessionKey, ctx]);
       return spawnProfile;
@@ -811,6 +829,8 @@ test('runtime:codex rejects raw launcher, environment, and policy context', asyn
     },
   });
   const forbidden = {
+    autoCompactWindow: null,
+    promptCacheTtl: undefined,
     cwd: '/attacker/cwd',
     model: 'attacker-model',
     effort: 'attacker-effort',
@@ -829,7 +849,9 @@ test('runtime:codex rejects raw launcher, environment, and policy context', asyn
         spawnProfileId: spawnProfile.spawnProfileId,
         [key]: value,
       }),
-      error => error?.code === 'CODEX_BACKEND_NOT_CONFIGURED',
+      error => error.name === 'CodexBackendNotConfiguredError'
+        && error.code === 'CODEX_BACKEND_NOT_CONFIGURED'
+        && error.message.includes(`'${key}'`),
       `expected raw ${key} to be rejected`,
     );
   }

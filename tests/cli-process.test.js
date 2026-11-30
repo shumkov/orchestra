@@ -8,6 +8,7 @@ const os = require('node:os');
 const path = require('node:path');
 
 const { CliProcess } = require('../index');
+const { createTmuxRunner } = require('../lib/tmux/tmux-runner');
 const factory = require('../lib/process/factory');
 const { createProcessFactory, pickBackend } = factory;
 
@@ -79,6 +80,66 @@ test('CliProcess construction — valid params', () => {
   assert.equal(p.closed, false);
   assert.equal(p.inFlight, false);
   assert.equal(p.bridgeReady, false);
+});
+
+test('CLI session tuning rejects unnormalized values before spawn', () => {
+  for (const autoCompactWindow of [99_999, 1_000_001, 200_000.5, NaN, Infinity,
+    Number.MAX_SAFE_INTEGER + 1, '250000', '250k', false, {}]) {
+    assert.throws(() => handshakeProcess({ autoCompactWindow }),
+      { name: 'TypeError', message: /autoCompactWindow/ });
+  }
+  for (const promptCacheTtl of ['5M', '10m', 'auto', '', false, 60, {}]) {
+    assert.throws(() => handshakeProcess({ promptCacheTtl }),
+      { name: 'TypeError', message: /promptCacheTtl/ });
+  }
+});
+
+test('CLI session tuning inherits, clears or sets each tmux variable independently', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'session-tuning-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.mock.method(os, 'tmpdir', () => root);
+  const windowVar = 'CLAUDE_CODE_AUTO_COMPACT_WINDOW';
+  const ttlVar = 'CLAUDE_CODE_PROMPT_CACHE_TTL';
+  for (const [options, expected] of [
+    [{}, []],
+    [{ autoCompactWindow: undefined, promptCacheTtl: null }, [ttlVar + '=']],
+    [{ autoCompactWindow: null }, [windowVar + '=']],
+    [{ autoCompactWindow: 100_000, promptCacheTtl: '5m' }, [windowVar + '=100000', ttlVar + '=5m']],
+    [{ autoCompactWindow: 1_000_000, promptCacheTtl: '1h' }, [windowVar + '=1000000', ttlVar + '=1h']],
+  ]) {
+    const run = t.mock.fn(async () => ({}));
+    const p = handshakeProcess({
+      ...options,
+      tmuxRunner: createTmuxRunner({ runFn: run }),
+      appDataDir: root,
+      attachmentBase: root,
+    });
+    p.sockPath = path.join(root, 'test.sock');
+    p.claudeSessionId = 'test-session';
+    p._handleStartupDialogs = async () => {};
+    await p._spawnTmuxClaude({ tmuxName: 'test', opts: { cwd: root } });
+    const [, args] = run.mock.calls[0].arguments;
+    assert.equal(args[0], 'new-session');
+    const env = args.filter((_, i) => args[i - 1] === '-e');
+    assert.deepEqual(env.sort(), ['CLAUDE_CODE_RESUME_THRESHOLD_MINUTES=525600', ...expected].sort());
+  }
+});
+
+test('proactive compaction warnings use the configured window or the default window', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'compaction-warn-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const transcript = path.join(root, 'session.jsonl');
+  fs.writeFileSync(transcript, JSON.stringify({
+    type: 'assistant', message: { usage: { input_tokens: 80_000 } },
+  }));
+  for (const [autoCompactWindow, expectedPct] of [[100_000, 80], [null, 40], [undefined, 40], [400_000, null]]) {
+    const p = handshakeProcess({ autoCompactWindow });
+    p.compactionWarn = { enabled: true, thresholdPct: 40 };
+    const warnings = [];
+    p.on('compaction-warn', warning => warnings.push(warning.pct));
+    await p._maybeProactiveCompactionWarn(transcript);
+    assert.deepEqual(warnings, expectedPct === null ? [] : [expectedPct]);
+  }
 });
 
 test('folded reply attribution requires an echoed fold plus one uniquely consumed pending turn', () => {

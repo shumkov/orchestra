@@ -582,11 +582,11 @@ describe('CodexAppServerClient & CodexProcess structured errors and replaySafe',
       return res;
     };
 
-    // 1. Only userMessage observed -> replaySafe: true
+    // 1. Only userMessage observed -> replaySafe: true, and raw prose message is never projected
     const clean = await runScenario(async () => {});
     assert.equal(clean.error, 'failed');
     assert.equal(clean.providerErrorCode, 'UsageLimitExceeded');
-    assert.equal(clean.providerErrorMessage, 'Usage limit reached');
+    assert.equal(clean.providerErrorMessage, undefined);
     assert.equal(clean.replaySafe, true);
 
     // 2. Non-user item (commandExecution) observed -> replaySafe: false
@@ -635,5 +635,69 @@ describe('CodexAppServerClient & CodexProcess structured errors and replaySafe',
     assert.equal(proc.backend, 'sdk');
     assert.equal(created.length, 1);
     assert.equal(warnings.length, 0);
+
+    // Invalid non-null ctx.backend must throw instead of silently falling through
+    assert.throws(
+      () => factory('100', { chatId: '100', backend: 'bogus' }),
+      (err) => err.code === 'RUNTIME_CONFIG_INVALID',
+    );
+  });
+
+  test('review regressions: SdkProcess folded input and CliProcess in-flight/tool/fold safety mark replaySafe=false', async () => {
+    // SdkProcess steer() and injectUserMessage() mark head.hadFoldedInput so replaySafe=false
+    const { SdkProcess } = require('../lib/process/sdk-process');
+    const sdkProc = Object.create(SdkProcess.prototype);
+    sdkProc.closed = false;
+    sdkProc.label = 'sdk-test';
+    sdkProc.sessionKey = 'sk-sdk';
+    sdkProc.chatId = '100';
+    sdkProc.logger = quietLogger;
+    sdkProc._logEvent = () => {};
+    sdkProc._injectedInputId = () => 'inj-1';
+    sdkProc._retirePendingInput = () => {};
+    sdkProc.emit = () => {};
+    sdkProc.inputController = { push: () => {} };
+    let rejectedErr = null;
+    sdkProc.pendingQueue = [{
+      firstAssistantSeen: false,
+      inputIds: new Set(['u1']),
+      clearTimers: () => {},
+      reject: (e) => { rejectedErr = e; },
+    }];
+    assert.equal(sdkProc.steer('extra user input'), true);
+    sdkProc._failAllPendings(Object.assign(new Error('rate limit'), { code: 'CLAUDE_API_ERROR' }));
+    assert.equal(rejectedErr.replaySafe, false);
+
+    // CliProcess in-flight reply deliveries and _consumedByText mark replaySafe=false
+    const { CliProcess } = require('../lib/process/cli-process');
+    const cliProc = Object.create(CliProcess.prototype);
+    cliProc.pendingTurns = new Map();
+    cliProc._logEvent = () => {};
+    let settledErr = null;
+    const pendingInFlight = {
+      turnId: 't-if',
+      _promptId: 'p1',
+      replies: [],
+      _replyDeliveriesInFlight: 1,
+      _hadToolCall: false,
+      _foldedCount: 0,
+      resolve: () => {},
+      reject: (e) => { settledErr = e; },
+      clearTimers: () => {},
+    };
+    cliProc.pendingTurns.set('t-if', pendingInFlight);
+    cliProc._markPendingToolCall([]);
+    assert.equal(pendingInFlight._hadToolCall, true);
+
+    // _noteFoldHost marks _foldedCount across multiple hosts sharing a promptId
+    const pA = { _promptId: 'shared-p', _foldedCount: 0 };
+    const pB = { _promptId: 'shared-p', _foldedCount: 0 };
+    cliProc.pendingTurns = new Map([['tA', pA], ['tB', pB]]);
+    const lEntry = { source: 'follow-up' };
+    cliProc._noteFoldHost(lEntry, 'shared-p');
+    assert.equal(pA._foldedCount, 1);
+    assert.equal(pB._foldedCount, 1);
+    assert.equal(lEntry.foldHostTurnId, undefined);
+    assert.equal(settledErr, null);
   });
 });

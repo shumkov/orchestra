@@ -534,4 +534,43 @@ describe('ProcessManager — multi-session Codex', () => {
     assert.equal(unmatched.reason, 'generation-drift');
     assert.ok(p1);
   });
+
+  test('review regressions: warm reuse enforces daemon/home blocks, containment-cleanup-failed escalates daemon block, and blocked codexHome does not evict idle victim', async () => {
+    // 1. containment-cleanup-failed escalates daemon block and blocks warm reuse of unrelated session
+    const { pm: pm1 } = makeManager({ maxCodexSessions: 4 });
+    const p1 = await pm1.getOrSpawn('s1', { runtime: 'codex', spawnProfileId: 'p1', codexHome: '/home-a' });
+    const p2 = await pm1.getOrSpawn('s2', { runtime: 'codex', spawnProfileId: 'p2', codexHome: '/home-b' });
+
+    p1.emit('codex-lifecycle', {
+      kind: 'containment-cleanup-failed',
+      errorCode: 'CODEX_CONTAINMENT_CLOSE_TIMEOUT',
+      sessionKey: 's1',
+      generationId: p1.generationId,
+      codexHome: '/home-a',
+    });
+    assert.ok(pm1._codexDaemonBlocked);
+    await assert.rejects(
+      pm1.getOrSpawn('s2', { runtime: 'codex', spawnProfileId: 'p2', codexHome: '/home-b' }),
+      (err) => err.code === 'CODEX_DAEMON_GENERATION_BUSY',
+    );
+    assert.ok(p2);
+
+    // 2. Blocked codexHome discovered only from factory proc does NOT evict an idle victim first
+    const { pm: pm2 } = makeManager({
+      maxCodexSessions: 1,
+      onCreate: (sessionKey) => ({
+        codexHome: sessionKey === 's-blocked' ? '/blocked-home' : '/good-home',
+      }),
+    });
+    const victim = await pm2.getOrSpawn('s-good', { runtime: 'codex', spawnProfileId: 'p-good' });
+    pm2._blockedCodexHomes.add('/blocked-home');
+
+    await assert.rejects(
+      pm2.getOrSpawn('s-blocked', { runtime: 'codex', spawnProfileId: 'p-blocked' }),
+      (err) => err.code === 'CODEX_DAEMON_GENERATION_BUSY',
+    );
+    // Victim must still be alive and untouched
+    assert.equal(pm2.get('s-good'), victim);
+    assert.equal(victim.closed, false);
+  });
 });

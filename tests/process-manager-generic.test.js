@@ -1954,10 +1954,14 @@ describe('ProcessManager — Codex daemon-wide lease and recovery', () => {
       runtime: 'codex',
       spawnProfileId: 'profile',
     });
-    quarantinedOwner._codexLease.quarantined = true;
+    quarantinedOwner._codexLeases.get('codex-a').quarantined = true;
+    assert.deepEqual(
+      await quarantinedOwner.getModelSettingsStatus('codex-a'),
+      { outcome: 'unavailable', reason: 'containment' },
+    );
     assert.deepEqual(
       await quarantinedOwner.getModelSettingsStatus('codex-b'),
-      { outcome: 'unavailable', reason: 'containment' },
+      { outcome: 'daemon-busy' },
     );
   });
 
@@ -2098,6 +2102,8 @@ describe('ProcessManager — Codex daemon-wide lease and recovery', () => {
     );
     assert.equal(pm.get('codex-a'), live);
     assert.deepEqual(live.selectedModelSettings, settings);
+    live.inFlight = true;
+    live.state = 'Active';
     assert.deepEqual(
       await pm.selectModelSettings('codex-b', settings),
       {
@@ -2105,6 +2111,7 @@ describe('ProcessManager — Codex daemon-wide lease and recovery', () => {
         nextTurn: settings,
       },
     );
+    live.inFlight = false;
     live.state = 'ContainmentFailed';
     assert.deepEqual(
       await pm.selectModelSettings('codex-a', settings),
@@ -2250,7 +2257,7 @@ describe('ProcessManager — Codex daemon-wide lease and recovery', () => {
       spawnProfileId: 'profile',
     });
     await new Promise((resolve) => setImmediate(resolve));
-    const reservedSessionKey = pm._codexLease?.sessionKey;
+    const reservedSessionKey = pm._codexLeases.get('codex-a')?.sessionKey;
     const classification = await pm.selectModelSettings('codex-b', settings);
 
     blocker.inFlight = false;
@@ -2289,14 +2296,14 @@ describe('ProcessManager — Codex daemon-wide lease and recovery', () => {
       runtime: 'codex',
       spawnProfileId: 'profile-a',
     });
-    const originalLease = pm._codexLease;
+    const originalLease = pm._codexLeases.get('codex-a');
 
     const replacing = pm.getOrSpawn('codex-a', {
       runtime: 'codex',
       spawnProfileId: 'profile-b',
     });
     await new Promise((resolve) => setImmediate(resolve));
-    const transferredLease = pm._codexLease;
+    const transferredLease = pm._codexLeases.get('codex-a');
     const reservedSessionKey = transferredLease?.sessionKey;
     const classification = await pm.selectModelSettings('codex-b', settings);
 
@@ -2311,7 +2318,7 @@ describe('ProcessManager — Codex daemon-wide lease and recovery', () => {
     });
     assert.equal(reservedSessionKey, 'codex-a');
     assert.equal(pm.get('codex-a'), replacement);
-    assert.equal(pm._codexLease, originalLease);
+    assert.equal(pm._codexLeases.get('codex-a'), originalLease);
   });
 
   test('recovery defaults not-ready and blocks Codex only', async () => {
@@ -2329,10 +2336,12 @@ describe('ProcessManager — Codex daemon-wide lease and recovery', () => {
 
   test('one lease spans sessions/workspaces and rejects before factory without owner metadata', async () => {
     const { pm, constructions } = runtimeManager();
-    await pm.getOrSpawn('codex-a', {
+    const active = await pm.getOrSpawn('codex-a', {
       runtime: 'codex',
       spawnProfileId: 'workspace-a',
     });
+    active.inFlight = true;
+    active.state = 'Active';
     await assert.rejects(
       pm.getOrSpawn('codex-b', {
         runtime: 'codex',
@@ -2420,7 +2429,7 @@ describe('ProcessManager — Codex daemon-wide lease and recovery', () => {
           new RegExp(`${mode} start failure`),
         );
         assert.equal(pm.get('codex'), failedProc);
-        assert.equal(pm._codexLease.proc, failedProc);
+        assert.equal(pm._codexLeases.get('codex')?.proc, failedProc);
       });
     }
   });
@@ -2516,7 +2525,7 @@ describe('ProcessManager — Codex daemon-wide lease and recovery', () => {
       }),
       /cost getter failed/,
     );
-    assert.equal(pm._codexLease, null);
+    assert.equal(pm._codexLeases.size, 0);
     assert.equal(pm.has('bad'), false);
     assert.deepEqual(failedProc._killSpy, []);
     await pm.getOrSpawn('good', {
@@ -2560,7 +2569,7 @@ describe('ProcessManager — Codex daemon-wide lease and recovery', () => {
         );
         assert.equal(constructions.length, 1);
         assert.equal(pm.get('codex-a'), proc);
-        assert.equal(pm._codexLease?.proc, proc);
+        assert.equal(pm._codexLeases.get('codex-a')?.proc, proc);
       });
     }
   });
@@ -2610,7 +2619,7 @@ describe('ProcessManager — Codex daemon-wide lease and recovery', () => {
     await cleanupEmitted.promise;
     await new Promise((resolve) => setImmediate(resolve));
     assert.equal(pm.get('codex-a'), failedProc);
-    assert.equal(pm._codexLease?.proc, failedProc);
+    assert.equal(pm._codexLeases.get('codex-a')?.proc, failedProc);
 
     releaseStart.resolve();
     await assert.rejects(starting, /accepted startup failed after cleanup/);
@@ -2621,7 +2630,7 @@ describe('ProcessManager — Codex daemon-wide lease and recovery', () => {
 
     assert.equal(pm.get('codex-a'), null);
     assert.equal(pm.get('codex-b'), replacement);
-    assert.equal(pm._codexLease?.proc, replacement);
+    assert.equal(pm._codexLeases.get('codex-b')?.proc, replacement);
     assert.equal(construction, 2);
   });
 
@@ -2646,7 +2655,7 @@ describe('ProcessManager — Codex daemon-wide lease and recovery', () => {
       bootSessionIdentity: replacement.bootSessionIdentity,
       quarantined: false,
     };
-    pm._codexLease = replacementLease;
+    pm._codexLeases.set('codex-a', replacementLease);
 
     const detail = containmentCleanupDetail(old);
     old.containmentCleanupCommitted = detail;
@@ -2656,7 +2665,7 @@ describe('ProcessManager — Codex daemon-wide lease and recovery', () => {
     await new Promise((resolve) => setImmediate(resolve));
 
     assert.equal(pm.get('codex-a'), replacement);
-    assert.equal(pm._codexLease, replacementLease);
+    assert.equal(pm._codexLeases.get('codex-a'), replacementLease);
   });
 
   test('healthy strict retirement requires the exact settlement event and closed transport', async (t) => {
@@ -2830,11 +2839,11 @@ describe('ProcessManager — Codex daemon-wide lease and recovery', () => {
       spawnProfileId: 'profile',
     });
     await new Promise((resolve) => setImmediate(resolve));
-    assert.equal(pm._codexLease.kind, 'reservation');
-    assert.equal(pm._codexLease.proc, null);
+    assert.equal(pm._codexLeases.get('codex')?.kind, 'reservation');
+    assert.equal(pm._codexLeases.get('codex')?.proc, null);
     assert.equal(provisional[1]._startSpy.length, 0);
     await assert.rejects(spawn, /lru wait timed out/);
-    assert.equal(pm._codexLease, null);
+    assert.equal(pm._codexLeases.size, 0);
     assert.deepEqual(provisional[1]._killSpy, []);
   });
 
@@ -2867,7 +2876,7 @@ describe('ProcessManager — Codex daemon-wide lease and recovery', () => {
     const shutdown = pm.shutdown();
     await assert.rejects(spawn, /shutdown/);
     await shutdown;
-    assert.equal(pm._codexLease, null);
+    assert.equal(pm._codexLeases.size, 0);
     assert.equal(provisional[1]._startSpy.length, 0);
     assert.deepEqual(provisional[1]._killSpy, []);
   });
@@ -3139,7 +3148,7 @@ describe('ProcessManager — Codex retirement and callback fences', () => {
       expectedActivityEpoch: 0,
     });
     await inspectionEntered.promise;
-    pm._codexLease = null;
+    pm._codexLeases.clear();
     releaseInspection.resolve();
     const result = await inspection;
     assert.equal(result.outcome, 'mismatch');
@@ -3173,7 +3182,7 @@ describe('ProcessManager — Codex retirement and callback fences', () => {
       expectedActivityEpoch: 0,
     });
     await listEntered.promise;
-    pm._codexLease = null;
+    pm._codexLeases.clear();
     releaseList.resolve();
 
     const result = await inspection;
@@ -3331,7 +3340,7 @@ describe('ProcessManager — Codex retirement and callback fences', () => {
       const result = await inspectQualification(...args);
       queueMicrotask(() => {
         pm.procs.delete(proc.sessionKey);
-        pm._codexLease = null;
+        pm._codexLeases.delete(proc.sessionKey);
       });
       return result;
     };
@@ -3951,7 +3960,7 @@ describe('ProcessManager — Codex retirement and callback fences', () => {
     assert.equal(first.state, 'Closed');
     assert.equal(interrupted, false);
     assert.equal(pm.has('codex-a'), true);
-    assert.equal(pm._codexLease?.generationId, first.generationId);
+    assert.equal(pm._codexLeases.get('codex-a')?.generationId, first.generationId);
     await assert.rejects(
       pm.getOrSpawn('codex-b', {
         runtime: 'codex',
@@ -3974,7 +3983,7 @@ describe('ProcessManager — Codex retirement and callback fences', () => {
     retirement.resolve({ committed: true, disposition: 'stop-cancelled' });
     assert.equal(await stop, true);
     assert.equal(pm.has('codex-a'), false);
-    assert.equal(pm._codexLease, null);
+    assert.equal(pm._codexLeases.size, 0);
     await pm.getOrSpawn('codex-b', {
       runtime: 'codex',
       spawnProfileId: 'two',
@@ -3994,7 +4003,7 @@ describe('ProcessManager — Codex retirement and callback fences', () => {
       runtime: 'codex',
       spawnProfileId: 'one',
     });
-    const lease = pm._codexLease;
+    const lease = pm._codexLeases.get('codex-a');
 
     await assert.rejects(
       pm.kill('codex-a', 'verifier-timeout'),
@@ -4006,7 +4015,7 @@ describe('ProcessManager — Codex retirement and callback fences', () => {
 
     assert.equal(proc.closed, true);
     assert.equal(pm.get('codex-a'), proc);
-    assert.equal(pm._codexLease, lease);
+    assert.equal(pm._codexLeases.get('codex-a'), lease);
     assert.equal(lease.proc, proc);
     assert.equal(lease.generationId, proc.generationId);
     assert.equal(lease.quarantined, true);
@@ -4020,7 +4029,7 @@ describe('ProcessManager — Codex retirement and callback fences', () => {
 
     assert.equal(pm._retiring.has(proc), true);
     assert.equal(pm.get('codex-a'), proc);
-    assert.equal(pm._codexLease, lease);
+    assert.equal(pm._codexLeases.get('codex-a'), lease);
     await assert.rejects(
       pm.send('codex-a', 'must remain fenced'),
       (error) => error.code === 'RUNTIME_SWITCH_IN_FLIGHT',
@@ -4034,7 +4043,7 @@ describe('ProcessManager — Codex retirement and callback fences', () => {
       (error) => error.code === 'RUNTIME_SWITCH_IN_FLIGHT',
     );
     assert.equal(pm.get('codex-a'), proc);
-    assert.equal(pm._codexLease, lease);
+    assert.equal(pm._codexLeases.get('codex-a'), lease);
     assert.equal(constructions.length, 1);
   });
 
@@ -4050,7 +4059,7 @@ describe('ProcessManager — Codex retirement and callback fences', () => {
       runtime: 'codex',
       spawnProfileId: 'one',
     });
-    const lease = pm._codexLease;
+    const lease = pm._codexLeases.get('codex-a');
 
     await assert.rejects(
       pm.interrupt('codex-a'),
@@ -4061,7 +4070,7 @@ describe('ProcessManager — Codex retirement and callback fences', () => {
     );
 
     assert.equal(pm.get('codex-a'), proc);
-    assert.equal(pm._codexLease, lease);
+    assert.equal(pm._codexLeases.get('codex-a'), lease);
     assert.equal(lease.proc, proc);
     assert.equal(lease.quarantined, true);
   });
@@ -4079,7 +4088,7 @@ describe('ProcessManager — Codex retirement and callback fences', () => {
         runtime: 'codex',
         spawnProfileId: 'one',
       });
-      const lease = pm._codexLease;
+      const lease = pm._codexLeases.get('codex-a');
 
       await assert.rejects(
         pm.retireExpectedProcess(
@@ -4095,7 +4104,7 @@ describe('ProcessManager — Codex retirement and callback fences', () => {
 
       assert.equal(pm._retiring.has(proc), true);
       assert.equal(pm.get('codex-a'), proc);
-      assert.equal(pm._codexLease, lease);
+      assert.equal(pm._codexLeases.get('codex-a'), lease);
       await assert.rejects(
         pm.getOrSpawn('codex-a', {
           runtime: 'claude',
@@ -4104,7 +4113,7 @@ describe('ProcessManager — Codex retirement and callback fences', () => {
         (error) => error.code === 'RUNTIME_SWITCH_IN_FLIGHT',
       );
       assert.equal(pm.get('codex-a'), proc);
-      assert.equal(pm._codexLease, lease);
+      assert.equal(pm._codexLeases.get('codex-a'), lease);
       assert.equal(constructions.length, 1);
     });
 
@@ -4127,7 +4136,7 @@ describe('ProcessManager — Codex retirement and callback fences', () => {
       );
       assert.equal(pm._retiring.has(proc), false);
       assert.equal(pm.get('codex-a'), proc);
-      assert.equal(pm._codexLease?.proc, proc);
+      assert.equal(pm._codexLeases.get('codex-a')?.proc, proc);
 
       const cleanupCommitted = containmentCleanupDetail(proc);
       proc.containmentCleanupCommitted = cleanupCommitted;
@@ -4135,7 +4144,7 @@ describe('ProcessManager — Codex retirement and callback fences', () => {
       await new Promise((resolve) => setImmediate(resolve));
 
       assert.equal(pm.get('codex-a'), null);
-      assert.equal(pm._codexLease, null);
+      assert.equal(pm._codexLeases.size, 0);
     });
   });
 
@@ -4148,7 +4157,7 @@ describe('ProcessManager — Codex retirement and callback fences', () => {
       runtime: 'codex',
       spawnProfileId: 'one',
     });
-    const lease = pm._codexLease;
+    const lease = pm._codexLeases.get('codex-a');
     const startedAt = Date.now();
 
     await assert.rejects(
@@ -4161,7 +4170,7 @@ describe('ProcessManager — Codex retirement and callback fences', () => {
       'shutdown must fail on the configured verifier deadline',
     );
     assert.equal(pm.get('codex-a'), proc);
-    assert.equal(pm._codexLease, lease);
+    assert.equal(pm._codexLeases.get('codex-a'), lease);
     assert.equal(lease.proc, proc);
     assert.equal(lease.quarantined, true);
   });
@@ -4193,7 +4202,7 @@ describe('ProcessManager — Codex retirement and callback fences', () => {
     assert.equal(await pm.interrupt('chat'), true);
     assert.equal(first.state, 'Closed');
     assert.equal(pm.has('chat'), false);
-    assert.equal(pm._codexLease, null);
+    assert.equal(pm._codexLeases.size, 0);
 
     const resumed = await pm.getOrSpawn('chat', context);
     assert.notEqual(resumed, first);
@@ -4400,7 +4409,7 @@ describe('ProcessManager — Codex retirement and callback fences', () => {
       /safe startup rejection/,
     );
     assert.equal(pm.get('first'), null);
-    assert.equal(pm._codexLease, null);
+    assert.equal(pm._codexLeases.size, 0);
     assert.deepEqual(terminations, []);
     await pm.getOrSpawn('second', {
       runtime: 'codex',
@@ -4472,7 +4481,7 @@ describe('ProcessManager — Codex retirement and callback fences', () => {
     assert.equal(old.interruptCount, 1);
     assert.equal(replacementProc.interruptCount, 1);
     assert.equal(pm.has('chat'), false);
-    assert.equal(pm._codexLease, null);
+    assert.equal(pm._codexLeases.size, 0);
     assert.equal(constructions.length, 2);
   });
 
@@ -4503,8 +4512,8 @@ describe('ProcessManager — Codex retirement and callback fences', () => {
           ),
         );
         assert.equal(pm.get('chat'), original);
-        assert.equal(pm._codexLease?.proc, original);
-        assert.equal(pm._codexLease?.quarantined, true);
+        assert.equal(pm._codexLeases.get('chat')?.proc, original);
+        assert.equal(pm._codexLeases.get('chat')?.quarantined, true);
         assert.equal(
           constructions.length,
           1,

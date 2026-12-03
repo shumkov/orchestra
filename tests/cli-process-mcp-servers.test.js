@@ -172,3 +172,15 @@ test('secrets in a server definition never reach argv, events or logs', async ()
   assert.equal(out.mcpConfig.mcpServers.api.headers.Authorization, `Bearer ${secret}`);
   assert.equal(out.mcpMode, 0o600);
 });
+
+test('the bridge keeps a waiting ask alive past the CLI 30-minute idle cutoff', async () => {
+  // The Claude CLI aborts a stdio MCP tool that sends nothing for 30 minutes
+  // unless its server sets a longer `timeout`. An `ask` waits for a person
+  // for up to a day, so the bridge's limit must sit above the bridge's own
+  // last-resort answer (the daemon's question wait plus its margin).
+  const { DEFAULT_TIMEOUT_MS } = require('../lib/questions/store');
+  const out = await captureSpawn({});
+  const timeout = out.mcpConfig.mcpServers['orchestra-bridge'].timeout;
+  assert.equal(typeof timeout, 'number');
+  assert.ok(timeout > DEFAULT_TIMEOUT_MS + 5 * 60 * 1000, `bridge timeout ${timeout}`);
+});

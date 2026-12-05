@@ -12,6 +12,24 @@ const { Process, UnsupportedOperationError } = require('./lib/process/process');
 const { ProcessManager, CALLBACK_TO_EVENT } = require('./lib/process/process-manager');
 const { CliProcess } = require('./lib/process/cli-process');
 const { CodexProcess } = require('./lib/process/codex-process');
+const { AgyProcess, AgyProcessError, isResumeNotFoundError } = require('./lib/process/agy-process');
+const {
+  AgyAcpClient,
+  AgyAcpError,
+  assertAgyBinary,
+  assertSubscriptionOnlySettings,
+  buildAgyAcpEnv,
+  validateAgyHome,
+  validateAppDataDir,
+  validateCommandPath,
+} = require('./lib/agy/acp-client');
+const {
+  AgyPreflightError,
+  assertSubscriptionTier,
+  classifyAgyError,
+  extractAgyModelCatalog,
+  preflightAgyRuntime,
+} = require('./lib/agy/preflight');
 const {
   assertCodexSpawnProfile,
   CodexPreflightError,
@@ -31,7 +49,7 @@ const {
 } = require('./lib/codex/app-server-client');
 const sdkProcess = require('./lib/process/sdk-process');
 const { SdkProcess, extractAssistantText, sumUsage, makeInputController } = sdkProcess;
-const { createProcessFactory, pickBackend } = require('./lib/process/factory');
+const { createProcessFactory, pickBackend, AgyBackendNotConfiguredError } = require('./lib/process/factory');
 const { ChannelsBridgeServer } = require('./lib/process/channels-bridge-server');
 const bridgeProtocol = require('./lib/process/channels-bridge-protocol');
 const hookSettings = require('./lib/process/hook-settings');
@@ -56,7 +74,7 @@ const approvalsStore = require('./lib/approvals/store');
 
 module.exports = {
   // pool + driver
-  Process, UnsupportedOperationError, ProcessManager, CALLBACK_TO_EVENT, CliProcess, CodexProcess, CodexAppServerClient, CodexAppServerError, CodexPreflightError, SdkProcess, extractAssistantText, sumUsage, makeInputController, createProcessFactory, pickBackend, preflightCodexRuntime, reattestCodexStaticPolicy, createCodexSpawnProfile, assertCodexSpawnProfile, attestPinnedCodexHome, attestPinnedSessionLauncher, characterizePinnedSessionLauncher, buildCodexAppServerEnv, resolveCodexTargetPin, codexProtocolSchema,
+  Process, UnsupportedOperationError, ProcessManager, CALLBACK_TO_EVENT, CliProcess, CodexProcess, AgyProcess, AgyProcessError, AgyAcpClient, AgyAcpError, AgyPreflightError, AgyBackendNotConfiguredError, preflightAgyRuntime, extractAgyModelCatalog, classifyAgyError, assertAgyBinary, assertSubscriptionOnlySettings, assertSubscriptionTier, buildAgyAcpEnv, validateAgyHome, validateAppDataDir, validateCommandPath, isResumeNotFoundError, CodexAppServerClient, CodexAppServerError, CodexPreflightError, SdkProcess, extractAssistantText, sumUsage, makeInputController, createProcessFactory, pickBackend, preflightCodexRuntime, reattestCodexStaticPolicy, createCodexSpawnProfile, assertCodexSpawnProfile, attestPinnedCodexHome, attestPinnedSessionLauncher, characterizePinnedSessionLauncher, buildCodexAppServerEnv, resolveCodexTargetPin, codexProtocolSchema,
   // channels bridge (MCP injection protocol)
   ChannelsBridgeServer, bridgeProtocol,
   // tmux lifecycle
